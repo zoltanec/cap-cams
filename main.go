@@ -3,8 +3,6 @@ package main
 import (
 	"crypto/tls"
 	"fmt"
-	"github.com/otiai10/gosseract/v2"
-	"gocv.io/x/gocv"
 	"io/ioutil"
 	"log"
 	"net"
@@ -20,9 +18,15 @@ import (
 )
 
 const (
-	ip       = "192.168.0.108" // IP-адрес камеры
+	ip2       = "192.168.0.108" // IP-адрес камеры
+	username2 = "admin"         // Логин
+	password2 = "Adminuuvz"     // Пароль
+)
+
+const (
+	ip       = "192.168.0.131" // IP-адрес камеры
 	username = "admin"         // Логин
-	password = "Adminuuvz"     // Пароль
+	password = ""              // Пароль
 )
 
 func main() {
@@ -64,10 +68,9 @@ func main() {
 	// Перебираем возможные варианты URL
 	for _, uri := range urisToTry {
 		log.Printf("Пробуем URI: %s", uri)
-		err = saveSnapshot(uri, "snapshot.jpg")
+		err = saveSnapshot(uri, "snapshot-othercam.jpg")
 		if err == nil {
 			log.Println("Снимок успешно сохранен!")
-			//recognize()
 			return
 		}
 		log.Printf("Ошибка: %v", err)
@@ -180,88 +183,4 @@ func saveSnapshot(uri, filename string) error {
 	}
 
 	return nil
-}
-
-func recognize() {
-	// 1. Загрузка изображения
-	imgPath := "snapshot.jpg"
-	img := gocv.IMRead(imgPath, gocv.IMReadColor)
-	if img.Empty() {
-		log.Fatalf("Не удалось загрузить изображение: %s", imgPath)
-	}
-	defer img.Close()
-
-	// 2. Предварительная обработка
-	processed := preprocessImage(img)
-	defer processed.Close()
-
-	// 3. Сохранение обработанного изображения (для отладки)
-	tempPath := "processed.jpg"
-	gocv.IMWrite(tempPath, processed)
-
-	// 4. Распознавание текста
-	number := recognizePlate(tempPath)
-	if number == "" {
-		log.Println("Номер не распознан")
-	} else {
-		fmt.Printf("Распознанный номер: %s\n", number)
-	}
-
-	// Удаляем временный файл
-	os.Remove(tempPath)
-}
-
-func preprocessImage(img gocv.Mat) gocv.Mat {
-	// Конвертируем в серый
-	gray := gocv.NewMat()
-	defer gray.Close()
-	gocv.CvtColor(img, &gray, gocv.ColorBGRToGray)
-
-	// Улучшаем контраст
-	contrast := gocv.NewMat()
-	defer contrast.Close()
-	gocv.EqualizeHist(gray, &contrast)
-
-	// Бинаризация (пороговая обработка)
-	thresh := gocv.NewMat()
-	gocv.Threshold(contrast, &thresh, 128, 255, gocv.ThresholdBinaryInv+gocv.ThresholdOtsu)
-
-	return thresh
-}
-
-func recognizePlate(imgPath string) string {
-	client := gosseract.NewClient()
-	defer client.Close()
-
-	// Настройки для русских номеров
-	client.SetLanguage("eng+rus")
-	client.SetWhitelist("ABEKMHOPCTYXАВЕКМНОРСТУХ0123456789")
-	client.SetPageSegMode(gosseract.PSM_SINGLE_LINE)
-
-	// Загружаем изображение
-	client.SetImage(imgPath)
-
-	// Получаем текст
-	text, err := client.Text()
-	if err != nil {
-		log.Printf("Ошибка распознавания: %v", err)
-		return ""
-	}
-
-	// Постобработка результата
-	return cleanupNumber(text)
-}
-
-func cleanupNumber(text string) string {
-	// Удаляем все символы, кроме разрешенных
-	var result []rune
-	for _, r := range text {
-		switch {
-		case r >= '0' && r <= '9':
-			result = append(result, r)
-		case (r >= 'A' && r <= 'Z') || (r >= 'А' && r <= 'Я'):
-			result = append(result, r)
-		}
-	}
-	return string(result)
 }
