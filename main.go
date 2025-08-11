@@ -3,6 +3,7 @@ package main
 import (
 	"crypto/tls"
 	"fmt"
+	"github.com/otiai10/gosseract/v2"
 	"io/ioutil"
 	"log"
 	"net"
@@ -18,15 +19,9 @@ import (
 )
 
 const (
-	ip2       = "192.168.0.108" // IP-адрес камеры
-	username2 = "admin"         // Логин
-	password2 = "Adminuuvz"     // Пароль
-)
-
-const (
-	ip       = "192.168.0.131" // IP-адрес камеры
+	ip       = "192.168.0.108" // IP-адрес камеры
 	username = "admin"         // Логин
-	password = ""              // Пароль
+	password = "Adminuuvz"     // Пароль
 )
 
 func main() {
@@ -183,4 +178,59 @@ func saveSnapshot(uri, filename string) error {
 	}
 
 	return nil
+}
+
+func recognize() {
+	// 1. Загрузка изображения
+	imgPath := "snapshot.jpg"
+
+	// 4. Распознавание текста
+	number := recognizePlate(imgPath)
+	if number == "" {
+		log.Println("Номер не распознан")
+	} else {
+		fmt.Printf("Распознанный номер: %s\n", number)
+	}
+
+	// Удаляем временный файл
+	//os.Remove(tempPath)
+}
+
+func recognizePlate(imgPath string) string {
+
+	client := gosseract.NewClient()
+	//client.SetTessdataPrefix("C:/Program Files/Tesseract-OCR/tessdata")
+	defer client.Close()
+
+	// Настройки для русских номеров
+	//client.SetLanguage("eng+rus")
+	//client.SetWhitelist("ABEKMHOPCTYXАВЕКМНОРСТУХ0123456789")
+	client.SetPageSegMode(gosseract.PSM_SINGLE_LINE)
+
+	// Загружаем изображение
+	client.SetImage(imgPath)
+
+	// Получаем текст
+	text, err := client.Text()
+	if err != nil {
+		log.Printf("Ошибка распознавания: %v", err)
+		return ""
+	}
+
+	// Постобработка результата
+	return cleanupNumber(text)
+}
+
+func cleanupNumber(text string) string {
+	// Удаляем все символы, кроме разрешенных
+	var result []rune
+	for _, r := range text {
+		switch {
+		case r >= '0' && r <= '9':
+			result = append(result, r)
+		case (r >= 'A' && r <= 'Z') || (r >= 'А' && r <= 'Я'):
+			result = append(result, r)
+		}
+	}
+	return string(result)
 }
