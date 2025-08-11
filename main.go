@@ -3,18 +3,13 @@ package main
 import (
 	"crypto/tls"
 	"fmt"
-	"io/ioutil"
+	"io"
 	"log"
 	"net"
 	"net/http"
 	"os"
 	"strings"
 	"time"
-
-	"github.com/icholy/digest"
-	onvif_device "github.com/use-go/onvif"
-	"github.com/use-go/onvif/media"
-	xsd_onvif "github.com/use-go/onvif/xsd/onvif"
 )
 
 const (
@@ -24,163 +19,126 @@ const (
 )
 
 const (
-	ip       = "192.168.0.131" // IP-адрес камеры
-	username = "admin"         // Логин
-	password = ""              // Пароль
+	ip       = "192.168.0.131"   // IP-адрес камеры
+	username = "admin"           // Логин
+	password = "tlJwpbo6"        // Пароль
+	baseURL  = "/webcapture.jpg" // Базовый URL для снимков
 )
 
 func main() {
-	os.Setenv("CGO_CXXFLAGS", "-IC:/tools/opencv/build/include")
-	os.Setenv("CGO_LDFLAGS", "-LC:/tools/opencv/build/x64/vc15/lib -lopencv_world455")
-	// 1. Подключение к камере с таймаутом
-	dev, err := onvif_device.NewDevice(onvif_device.DeviceParams{
-		Xaddr:      ip + ":80",
-		Username:   username,
-		Password:   password,
-		HttpClient: &http.Client{Timeout: 5 * time.Second},
-	})
-	if err != nil {
-		log.Fatalf("Ошибка подключения: %v", err)
-	}
-	log.Println("ONVIF подключение успешно")
-
-	// 2. Получение профиля
-	profileToken, err := getFirstProfileToken(dev)
-	if err != nil {
-		log.Fatalf("Ошибка получения профиля: %v", err)
-	}
-	log.Printf("Используем профиль: %s", profileToken)
-
-	// 3. Получение URI снимка
-	snapshotURI, err := getMediaSnapshotURI(dev, profileToken)
-	if err != nil {
-		log.Fatalf("Ошибка получения URI: %v", err)
-	}
-	log.Printf("URI снимка: %s", snapshotURI)
-
-	// Пробуем разные варианты URL
-	urisToTry := []string{
-		snapshotURI,
-		strings.Replace(snapshotURI, "/onvif/snapshot", "/snapshot.jpg", 1),
-		strings.Replace(snapshotURI, "/onvif/snapshot", "/cgi-bin/snapshot.cgi", 1),
+	qualityOptions := []struct {
+		name   string
+		params map[string]string
+	}{
+		{"default", map[string]string{"command": "snap", "channel": "1"}},
+		{"high_quality", map[string]string{"command": "snap", "channel": "1", "quality": "100"}},
+		{"full_hd", map[string]string{"command": "snap", "channel": "1", "resolution": "1920x1080"}},
+		{"no_compression", map[string]string{"command": "snap", "channel": "1", "compression": "0"}},
 	}
 
-	// Перебираем возможные варианты URL
-	for _, uri := range urisToTry {
-		log.Printf("Пробуем URI: %s", uri)
-		err = saveSnapshot(uri, "snapshot-othercam.jpg")
-		if err == nil {
-			log.Println("Снимок успешно сохранен!")
-			return
+	// 2. Пробуем все варианты качества
+	for _, option := range qualityOptions {
+		filename := fmt.Sprintf("snapshot_%s.jpg", option.name)
+		url := buildURL(option.params)
+
+		log.Printf("Пробуем вариант %s: %s", option.name, url)
+
+		if err := saveSnapshot(url, filename); err != nil {
+			log.Printf("Ошибка (%s): %v", option.name, err)
+			continue
 		}
-		log.Printf("Ошибка: %v", err)
-	}
 
-	log.Fatalf("Не удалось получить снимок после попыток")
+		log.Printf("Успешно сохранено как %s", filename)
+	}
 }
 
-func getFirstProfileToken(dev *onvif_device.Device) (xsd_onvif.ReferenceToken, error) {
-	resp, err := dev.CallMethod(media.GetProfiles{})
-	if err != nil {
-		return "", fmt.Errorf("ошибка запроса: %v", err)
-	}
-	defer resp.Body.Close()
+func buildURL(params map[string]string) string {
+	base := fmt.Sprintf("http://%s%s?", ip, baseURL)
+	query := ""
 
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("HTTP статус: %s", resp.Status)
+	for key, value := range params {
+		query += fmt.Sprintf("&%s=%s", key, value)
 	}
 
-	body, _ := ioutil.ReadAll(resp.Body)
-	log.Printf("Ответ GetProfiles: %s", string(body))
+	// Добавляем авторизацию
+	query += fmt.Sprintf("&user=%s&password=%s", username, password)
 
-	// Упрощенный парсинг для примера
-	if tokenStart := strings.Index(string(body), "token=\""); tokenStart > 0 {
-		token := string(body)[tokenStart+7:]
-		if tokenEnd := strings.Index(token, "\""); tokenEnd > 0 {
-			return xsd_onvif.ReferenceToken(token[:tokenEnd]), nil
-		}
-	}
-
-	return "", fmt.Errorf("не найден token профиля")
+	return base + query[1:] // Убираем первый &
 }
 
-func getMediaSnapshotURI(dev *onvif_device.Device, token xsd_onvif.ReferenceToken) (string, error) {
-	resp, err := dev.CallMethod(media.GetSnapshotUri{
-		ProfileToken: token,
-	})
-	if err != nil {
-		return "", fmt.Errorf("ошибка запроса: %v", err)
-	}
-	defer resp.Body.Close()
-
-	body, _ := ioutil.ReadAll(resp.Body)
-	log.Printf("Ответ GetSnapshotUri: %s", string(body))
-
-	// Упрощенный парсинг
-	if uriStart := strings.Index(string(body), "<tt:Uri>"); uriStart > 0 {
-		uri := string(body)[uriStart+8:]
-		if uriEnd := strings.Index(uri, "</tt:Uri>"); uriEnd > 0 {
-			return uri[:uriEnd], nil
-		}
-	}
-
-	return "", fmt.Errorf("не найден URI снимка")
-}
-
-func saveSnapshot(uri, filename string) error {
-	// Создаем кастомный HTTP-клиент с поддержкой Digest Auth
+func saveSnapshot(url string, filename string) error {
+	// Создаем кастомный HTTP-клиент
 	client := &http.Client{
-		Timeout: 10 * time.Second,
+		Timeout: 15 * time.Second,
 		Transport: &http.Transport{
 			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
-			// Добавляем поддержку Digest Auth
-			Proxy: http.ProxyFromEnvironment,
 			DialContext: (&net.Dialer{
 				Timeout:   30 * time.Second,
 				KeepAlive: 30 * time.Second,
+				DualStack: true,
 			}).DialContext,
 		},
 	}
 
-	req, err := http.NewRequest("GET", uri, nil)
+	// Создаем запрос
+	req, err := http.NewRequest("GET", url, nil)
 	if err != nil {
 		return fmt.Errorf("ошибка создания запроса: %v", err)
 	}
 
-	// Правильный способ Digest Auth для текущих версий
-	transport := &digest.Transport{
-		Username: username,
-		Password: password,
-	}
-	client.Transport = transport
+	// Добавляем заголовки для лучшего качества
+	req.Header.Add("Accept", "image/jpeg;q=1.0,*/*;q=0.8")
+	req.Header.Add("Cache-Control", "no-cache")
 
+	// Выполняем запрос
 	resp, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("ошибка запроса: %v", err)
 	}
 	defer resp.Body.Close()
 
+	// Проверяем статус
 	if resp.StatusCode != http.StatusOK {
-		body, _ := ioutil.ReadAll(resp.Body)
-		return fmt.Errorf("HTTP ошибка %d: %s", resp.StatusCode, string(body))
+		return fmt.Errorf("HTTP ошибка: %s", resp.Status)
 	}
 
-	data, err := ioutil.ReadAll(resp.Body)
+	// Проверяем тип содержимого
+	contentType := resp.Header.Get("Content-Type")
+	if !strings.HasPrefix(contentType, "image/jpeg") {
+		return fmt.Errorf("неожиданный Content-Type: %s", contentType)
+	}
+
+	// Создаем файл
+	file, err := os.Create(filename)
 	if err != nil {
-		return fmt.Errorf("ошибка чтения: %v", err)
+		return fmt.Errorf("ошибка создания файла: %v", err)
+	}
+	defer file.Close()
+
+	// Копируем данные
+	if _, err := io.Copy(file, resp.Body); err != nil {
+		return fmt.Errorf("ошибка сохранения: %v", err)
 	}
 
-	if len(data) == 0 {
-		return fmt.Errorf("получен пустой ответ")
+	// Проверяем размер файла
+	fileInfo, err := file.Stat()
+	if err != nil {
+		return fmt.Errorf("ошибка проверки размера: %v", err)
 	}
 
-	if !strings.Contains(http.DetectContentType(data), "image") {
-		return fmt.Errorf("ответ не является изображением: %s", http.DetectContentType(data))
+	if fileInfo.Size() < 1024 { // Минимальный размер для JPEG
+		return fmt.Errorf("слишком маленький файл (%d байт)", fileInfo.Size())
 	}
 
-	if err := ioutil.WriteFile(filename, data, 0644); err != nil {
-		return fmt.Errorf("ошибка записи: %v", err)
-	}
-
+	log.Printf("Сохранен снимок %s (%s)", filename, formatFileSize(fileInfo.Size()))
 	return nil
+}
+
+func formatFileSize(size int64) string {
+	if size < 1024 {
+		return fmt.Sprintf("%d байт", size)
+	} else if size < 1024*1024 {
+		return fmt.Sprintf("%.1f KB", float64(size)/1024)
+	}
+	return fmt.Sprintf("%.1f MB", float64(size)/(1024*1024))
 }
